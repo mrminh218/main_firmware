@@ -1,0 +1,14 @@
+# Ignore large build output and dependency directories so AI indexing stays fast & accurate
+.pio/
+
+# Ignore editor cache and OS files
+.vscode/.browse.VC.db*
+.vscode/ipch/
+.DS_Store
+Thumbs.db
+
+# Ignore temporary/backup files
+*.log
+*.tmp
+*.bak
+*.swp
