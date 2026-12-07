@@ -28,6 +28,8 @@ public:
     _scanCount = 0;
     _scanIdx = 0;
     _exitHits = 0;
+    _lastBypassPingSequence = 0;
+    _hasBypassPingSequence = false;
   }
 
   void start(MotionModule &motion, const BotConfig &cfg) {
@@ -127,7 +129,7 @@ private:
     BYPASS_CLEARANCE
   };
 
-  static constexpr uint8_t MAX_SCAN_POINTS = 16;
+  static constexpr uint8_t MAX_SCAN_POINTS = 18;
 
   AvoidState _state = AVOID_IDLE;
   ScanSubState _scanSub = SCAN_MOVE;
@@ -140,6 +142,8 @@ private:
 
   bool _bypassRight = true;
   uint8_t _exitHits = 0;
+  uint32_t _lastBypassPingSequence = 0;
+  bool _hasBypassPingSequence = false;
 
   unsigned long _stateStartMs = 0;
   unsigned long _phaseStartMs = 0;
@@ -179,11 +183,18 @@ private:
         _scanSub = SCAN_WAIT_PING;
       }
     } else if (_scanSub == SCAN_WAIT_PING) {
-      float d = 200.0f;
-      if (sensors.isFreshPingReady(d)) {
+      float d = -1.0f;
+      SensorModule::FreshPingStatus pingStatus = sensors.pollFreshPing(d);
+      if (pingStatus == SensorModule::FRESH_PING_VALID) {
         _scanDists[_scanIdx] = d;
         _scanIdx++;
         _scanSub = SCAN_MOVE;
+      } else if (pingStatus == SensorModule::FRESH_PING_FAILED) {
+        Serial.println("[AVOID] Fresh ultrasonic ping failed; stopping safely.");
+        motion.stopAll();
+        motion.setServoAngle(90);
+        reset();
+        return RESULT_FAILED;
       }
     } else if (_scanSub == SCAN_PIVOT) {
       if (now - _phaseStartMs >= _pivotDurMs) {
@@ -271,16 +282,24 @@ private:
 
     if (_bypassSub == BYPASS_WALL) {
       // Bo qua QTR-5RC trong khi bam hong vat can
-      float sideDist = sensors.readFilteredDistanceCm();
-      if (sideDist > cfg.wallExitCm) {
-        _exitHits++;
-        if (_exitHits >= 2) {
-          _bypassSub = BYPASS_CLEARANCE;
-          _phaseStartMs = now;
-          motion.setTankSpeed(base, base);
-          return RESULT_RUNNING;
+      SensorModule::DistanceSample sideSample = sensors.readFilteredDistanceSample();
+      float sideDist = sideSample.valid ? sideSample.cm : -1.0f;
+      if (sideSample.valid &&
+          (!_hasBypassPingSequence || sideSample.sequence != _lastBypassPingSequence)) {
+        _hasBypassPingSequence = true;
+        _lastBypassPingSequence = sideSample.sequence;
+        if (sideDist > cfg.wallExitCm) {
+          _exitHits++;
+          if (_exitHits >= 2) {
+            _bypassSub = BYPASS_CLEARANCE;
+            _phaseStartMs = now;
+            motion.setTankSpeed(base, base);
+            return RESULT_RUNNING;
+          }
+        } else {
+          _exitHits = 0;
         }
-      } else {
+      } else if (!sideSample.valid) {
         _exitHits = 0;
       }
 
@@ -374,7 +393,7 @@ private:
       motion.stopAll();
       sensors.resetDistanceFilter();
       reset();
-      return lr.hasLine ? RESULT_HANDOVER : RESULT_FAILED;
+      return RESULT_FAILED;
     }
     return RESULT_RUNNING;
   }

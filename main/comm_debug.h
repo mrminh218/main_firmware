@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+#include <string.h>
 #include "config.h"
 
 #if ACTIVE_DEBUG_TRANSPORT == DEBUG_TRANSPORT_WIFI
@@ -129,6 +130,7 @@ static const char DEBUG_INDEX_HTML[] PROGMEM = R"rawliteral(
       <span class="muted" style="align-self:center">Pivot: <b id="pivotVal">5.50</b> ms/deg</span>
     </div>
     <div class="row"><label>Scan Step</label><input id="sstep" type="range" min="10" max="30" step="5" oninput="syncNum('sstep')"><input id="sstep_n" type="number" step="5" onchange="syncRng('sstep')"></div>
+    <div class="row"><label>Settle ms</label><input id="settle" type="range" min="20" max="100" step="5" oninput="syncNum('settle')"><input id="settle_n" type="number" step="5" onchange="syncRng('settle')"></div>
     <div class="row"><label>Open Sector</label><input id="sopen" type="range" min="20" max="70" step="1" oninput="syncNum('sopen')"><input id="sopen_n" type="number" step="1" onchange="syncRng('sopen')"></div>
     <div class="row"><label>Wall Min (cm)</label><input id="wmin" type="range" min="6" max="25" step="0.5" oninput="syncNum('wmin')"><input id="wmin_n" type="number" step="0.5" onchange="syncRng('wmin')"></div>
     <div class="row"><label>Wall Max (cm)</label><input id="wmax" type="range" min="8" max="30" step="0.5" oninput="syncNum('wmax')"><input id="wmax_n" type="number" step="0.5" onchange="syncRng('wmax')"></div>
@@ -138,6 +140,7 @@ static const char DEBUG_INDEX_HTML[] PROGMEM = R"rawliteral(
     <div class="row"><label>Clearance ms</label><input id="clrms" type="range" min="50" max="800" step="20" oninput="syncNum('clrms')"><input id="clrms_n" type="number" step="20" onchange="syncRng('clrms')"></div>
     <div class="row"><label>Arc Inner</label><input id="ain" type="range" min="0" max="150" step="5" oninput="syncNum('ain')"><input id="ain_n" type="number" step="5" onchange="syncRng('ain')"></div>
     <div class="row"><label>Arc Outer</label><input id="aout" type="range" min="60" max="220" step="5" oninput="syncNum('aout')"><input id="aout_n" type="number" step="5" onchange="syncRng('aout')"></div>
+    <div class="row"><label>Align Timeout</label><input id="alignto" type="range" min="300" max="5000" step="100" oninput="syncNum('alignto')"><input id="alignto_n" type="number" step="100" onchange="syncRng('alignto')"></div>
   </div>
 
   <div class="card">
@@ -195,6 +198,7 @@ function pushConfig(){
     'BLACK=' + (lineBlack ? 1 : 0),
     'AVOID=' + (avoidOn ? 1 : 0),
     'SSTEP=' + document.getElementById('sstep_n').value,
+    'SETTLE=' + document.getElementById('settle_n').value,
     'SOPEN=' + document.getElementById('sopen_n').value,
     'WMIN=' + document.getElementById('wmin_n').value,
     'WMAX=' + document.getElementById('wmax_n').value,
@@ -204,6 +208,7 @@ function pushConfig(){
     'CLRMS=' + document.getElementById('clrms_n').value,
     'AIN=' + document.getElementById('ain_n').value,
     'AOUT=' + document.getElementById('aout_n').value,
+    'ALIGNTO=' + document.getElementById('alignto_n').value,
     'INVA=' + (flags.inva ? 1 : 0),
     'INVB=' + (flags.invb ? 1 : 0),
     'SWAP=' + (flags.swap ? 1 : 0),
@@ -214,7 +219,8 @@ function pushConfig(){
 
 function applyCfgObj(c){
   const map = {kp:'kp',ki:'ki',kd:'kd',base:'base',max:'max',turn:'turn',stopd:'stopd',thresh:'thresh',slew:'slew',
-               sstep:'sstep',sopen:'sopen',wmin:'wmin',wmax:'wmax',wexit:'wexit',wkp:'wkp',ospd:'ospd',clrms:'clrms',ain:'ain',aout:'aout'};
+               sstep:'sstep',settle:'settle',sopen:'sopen',wmin:'wmin',wmax:'wmax',wexit:'wexit',wkp:'wkp',ospd:'ospd',clrms:'clrms',ain:'ain',aout:'aout',
+               alignto:'alignto'};
   for(const k in map){
     if(c[k] !== undefined){
       document.getElementById(map[k]).value = c[k];
@@ -323,7 +329,9 @@ public:
             for (size_t i = 0; i < len; i++) {
               msg += (char)data[i];
             }
-            enqueueCommand(msg);
+            if (!enqueueCommand(msg)) {
+              client->text("{\"error\":\"command rejected\"}");
+            }
           }
         }
       });
@@ -336,8 +344,11 @@ public:
       _server.on("/cmd", HTTP_GET, [this](AsyncWebServerRequest *request) {
         if (request->hasParam("c")) {
           String c = request->getParam("c")->value();
-          enqueueCommand(c);
-          request->send(200, "text/plain", "OK: " + c);
+          if (enqueueCommand(c)) {
+            request->send(200, "text/plain", "OK: " + c);
+          } else {
+            request->send(503, "text/plain", "Command queue full or command too long");
+          }
         } else {
           request->send(400, "text/plain", "Missing ?c=...");
         }
@@ -394,18 +405,26 @@ public:
 #endif
   }
 
-  void enqueueCommand(const String &cmd) {
+  bool enqueueCommand(const String &cmd) {
     String trimmed = cmd;
     trimmed.trim();
-    if (trimmed.length() == 0) return;
+    if (trimmed.length() == 0) return true;
+    if (trimmed.length() >= CMD_MAX_LEN) return false;
+
+    char command[CMD_MAX_LEN];
+    size_t commandLen = trimmed.length();
+    memcpy(command, trimmed.c_str(), commandLen + 1);
 
     portENTER_CRITICAL(&_cmdMux);
-    if (_queueCount < CMD_QUEUE_CAP) {
-      _cmdQueue[_queueTail] = trimmed;
-      _queueTail = (_queueTail + 1) % CMD_QUEUE_CAP;
-      _queueCount++;
+    if (_queueCount >= CMD_QUEUE_CAP) {
+      portEXIT_CRITICAL(&_cmdMux);
+      return false;
     }
+    memcpy(_cmdQueue[_queueTail], command, commandLen + 1);
+    _queueTail = (_queueTail + 1) % CMD_QUEUE_CAP;
+    _queueCount++;
     portEXIT_CRITICAL(&_cmdMux);
+    return true;
   }
 
   bool hasCommand(String &outCmd) {
@@ -416,28 +435,38 @@ public:
       return true;
     }
 
+    char command[CMD_MAX_LEN] = {};
     bool found = false;
     portENTER_CRITICAL(&_cmdMux);
     if (_queueCount > 0) {
-      outCmd = _cmdQueue[_queueHead];
-      _cmdQueue[_queueHead] = "";
+      memcpy(command, _cmdQueue[_queueHead], sizeof(command));
+      memset(_cmdQueue[_queueHead], 0, CMD_MAX_LEN);
       _queueHead = (_queueHead + 1) % CMD_QUEUE_CAP;
       _queueCount--;
       found = true;
     }
     portEXIT_CRITICAL(&_cmdMux);
+    if (found) outCmd = command;
     return found;
   }
 
   void setConfigSnapshot(const String &json) {
+    if (json.length() >= SNAPSHOT_CAP) {
+      Serial.println("[DEBUG] Config snapshot exceeds buffer capacity.");
+      return;
+    }
     portENTER_CRITICAL(&_dataMux);
-    _configSnapshot = json;
+    memcpy(_configSnapshot, json.c_str(), json.length() + 1);
     portEXIT_CRITICAL(&_dataMux);
   }
 
   void sendTelemetry(const String &msg) {
+    if (msg.length() >= SNAPSHOT_CAP) {
+      Serial.println("[DEBUG] Telemetry exceeds buffer capacity.");
+      return;
+    }
     portENTER_CRITICAL(&_dataMux);
-    _lastTelemetry = msg;
+    memcpy(_lastTelemetry, msg.c_str(), msg.length() + 1);
     portEXIT_CRITICAL(&_dataMux);
 
 #if ACTIVE_DEBUG_TRANSPORT == DEBUG_TRANSPORT_WIFI
@@ -449,14 +478,16 @@ public:
 
 private:
   static constexpr size_t CMD_QUEUE_CAP = 12;
+  static constexpr size_t CMD_MAX_LEN = 256;
+  static constexpr size_t SNAPSHOT_CAP = 1024;
 
-  String _cmdQueue[CMD_QUEUE_CAP];
+  char _cmdQueue[CMD_QUEUE_CAP][CMD_MAX_LEN] = {};
   size_t _queueHead = 0;
   size_t _queueTail = 0;
   size_t _queueCount = 0;
 
-  String _lastTelemetry = "{}";
-  String _configSnapshot = "{}";
+  char _lastTelemetry[SNAPSHOT_CAP] = "{}";
+  char _configSnapshot[SNAPSHOT_CAP] = "{}";
   bool _wifiActive = false;
 
   portMUX_TYPE _cmdMux = portMUX_INITIALIZER_UNLOCKED;
@@ -470,18 +501,18 @@ private:
 #endif
 
   String getLastTelemetry() {
-    String copy;
+    char copy[SNAPSHOT_CAP];
     portENTER_CRITICAL(&_dataMux);
-    copy = _lastTelemetry;
+    memcpy(copy, _lastTelemetry, sizeof(copy));
     portEXIT_CRITICAL(&_dataMux);
-    return copy;
+    return String(copy);
   }
 
   String getConfigSnapshot() {
-    String copy;
+    char copy[SNAPSHOT_CAP];
     portENTER_CRITICAL(&_dataMux);
-    copy = _configSnapshot;
+    memcpy(copy, _configSnapshot, sizeof(copy));
     portEXIT_CRITICAL(&_dataMux);
-    return copy;
+    return String(copy);
   }
 };

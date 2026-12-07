@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
+#include <math.h>
 #include "config.h"
 #include "ui_rgb_btn.h"
 #include "motion_tb6612.h"
@@ -22,6 +23,7 @@ SystemMode preCalibrationMode = MODE_STANDBY;
 
 bool avoidingObstacle = false;
 uint8_t obstacleConfirmHits = 0;
+uint32_t lastObstaclePingSequence = 0;
 
 bool spinCalActive = false;
 unsigned long spinCalStartMs = 0;
@@ -76,6 +78,20 @@ void clampConfig(BotConfig &cfg) {
   }
 }
 
+bool validateTurnCurve(const BotConfig &cfg) {
+  if (cfg.turnCurveCount > MAX_TURN_CAL_POINTS) return false;
+  int16_t previousSpeed = 0;
+  for (uint8_t i = 0; i < cfg.turnCurveCount; i++) {
+    const TurnCalPoint &point = cfg.turnCurve[i];
+    if (point.speed <= previousSpeed || point.speed > 255 ||
+        !isfinite(point.msPerDeg) || point.msPerDeg <= 0.0f) {
+      return false;
+    }
+    previousSpeed = point.speed;
+  }
+  return true;
+}
+
 void loadBotConfig() {
   Preferences prefs;
   if (!prefs.begin(NVS_CFG_NAMESPACE, true)) return;
@@ -83,6 +99,14 @@ void loadBotConfig() {
   if (magic == NVS_CFG_MAGIC) {
     BotConfig loaded;
     if (prefs.getBytes("cfg", &loaded, sizeof(BotConfig)) == sizeof(BotConfig)) {
+      if (!validateTurnCurve(loaded)) {
+        loaded.turnCurveCount = 0;
+        for (uint8_t i = 0; i < MAX_TURN_CAL_POINTS; i++) {
+          loaded.turnCurve[i].speed = 0;
+          loaded.turnCurve[i].msPerDeg = 0.0f;
+        }
+        Serial.println("[CFG] Invalid turn calibration curve; using default pivot calibration.");
+      }
       clampConfig(loaded);
       botCfg = loaded;
       for (uint8_t i = 0; i < botCfg.turnCurveCount; i++) {
@@ -121,6 +145,7 @@ void publishConfigSnapshot() {
 
   doc["avoid"] = botCfg.avoidEnable ? 1 : 0;
   doc["sstep"] = botCfg.scanStepDeg;
+  doc["settle"] = botCfg.scanSettleMs;
   doc["sopen"] = botCfg.scanMinOpenCm;
   doc["wmin"] = botCfg.wallMinCm;
   doc["wmax"] = botCfg.wallMaxCm;
@@ -130,6 +155,7 @@ void publishConfigSnapshot() {
   doc["clrms"] = botCfg.clearanceMs;
   doc["ain"] = botCfg.arcInnerSpd;
   doc["aout"] = botCfg.arcOuterSpd;
+  doc["alignto"] = botCfg.alignTimeoutMs;
   doc["pivotMs"] = botCfg.pivotMsPerDeg;
   doc["inva"] = botCfg.invertMotorA ? 1 : 0;
   doc["invb"] = botCfg.invertMotorB ? 1 : 0;
@@ -272,6 +298,7 @@ void applySetCommand(const String &params) {
     else if (key == "BLACK") botCfg.lineBlack = (val.toInt() != 0);
     else if (key == "AVOID") botCfg.avoidEnable = (val.toInt() != 0);
     else if (key == "SSTEP") botCfg.scanStepDeg = (uint8_t)val.toInt();
+    else if (key == "SETTLE") botCfg.scanSettleMs = (uint16_t)val.toInt();
     else if (key == "SOPEN") botCfg.scanMinOpenCm = val.toFloat();
     else if (key == "WMIN") botCfg.wallMinCm = val.toFloat();
     else if (key == "WMAX") botCfg.wallMaxCm = val.toFloat();
@@ -281,6 +308,7 @@ void applySetCommand(const String &params) {
     else if (key == "CLRMS") botCfg.clearanceMs = (uint16_t)val.toInt();
     else if (key == "AIN") botCfg.arcInnerSpd = (int16_t)val.toInt();
     else if (key == "AOUT") botCfg.arcOuterSpd = (int16_t)val.toInt();
+    else if (key == "ALIGNTO") botCfg.alignTimeoutMs = (uint16_t)val.toInt();
     else if (key == "INVA") botCfg.invertMotorA = (val.toInt() != 0);
     else if (key == "INVB") botCfg.invertMotorB = (val.toInt() != 0);
     else if (key == "SWAP") botCfg.swapMotors = (val.toInt() != 0);
@@ -524,18 +552,24 @@ void loop() {
           switchMode(MODE_STANDBY);
         }
       } else {
-        float dist = sensors.readFilteredDistanceCm();
-        if (botCfg.avoidEnable && dist > 0.0f && dist < botCfg.stopDistance) {
-          obstacleConfirmHits++;
-          if (obstacleConfirmHits >= 2) {
-            obstacleConfirmHits = 0;
-            avoidingObstacle = true;
-            avoider.start(motion, botCfg);
-            Serial.printf("[AVOID] Phat hien vat can (%.1f cm) -> STEP_SCAN\n", dist);
-            return;
-          }
-        } else {
+        SensorModule::DistanceSample distSample = sensors.readFilteredDistanceSample();
+        float dist = distSample.valid ? distSample.cm : -1.0f;
+        if (!distSample.valid) {
           obstacleConfirmHits = 0;
+        } else if (distSample.sequence != lastObstaclePingSequence) {
+          lastObstaclePingSequence = distSample.sequence;
+          if (botCfg.avoidEnable && dist < botCfg.stopDistance) {
+            obstacleConfirmHits++;
+            if (obstacleConfirmHits >= 2) {
+              obstacleConfirmHits = 0;
+              avoidingObstacle = true;
+              avoider.start(motion, botCfg);
+              Serial.printf("[AVOID] Phat hien vat can (%.1f cm) -> STEP_SCAN\n", dist);
+              return;
+            }
+          } else {
+            obstacleConfirmHits = 0;
+          }
         }
 
         // Neu tat avoidEnable thi truyen dist cho che do dung don gian
