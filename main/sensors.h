@@ -32,7 +32,7 @@ static void IRAM_ATTR hcsr04EchoIsr() {
     if (dur >= 100 && dur <= 25000) {
       sensor_detail::lastEchoDurUs = (uint32_t)dur;
       sensor_detail::lastEchoStampUs = nowUs;
-      sensor_detail::pingSeq++;
+      sensor_detail::pingSeq = sensor_detail::pingSeq + 1U;
     }
   }
   portEXIT_CRITICAL_ISR(&sensor_detail::echoMux);
@@ -323,7 +323,7 @@ public:
     done = sensor_detail::freshPingDone;
     valid = sensor_detail::freshPingValid;
     val = sensor_detail::freshPingCm;
-    if (!done && (millis() - _freshPingStartMs) >= 60UL) {
+    if (!done && (millis() - _freshPingStartMs) >= 100UL) {
       sensor_detail::freshPingRequested = false;
       sensor_detail::freshPingDone = true;
       sensor_detail::freshPingValid = false;
@@ -381,12 +381,14 @@ private:
     (void)arg;
     // Gan ngat tren Core 0 de khong bi chan boi QTR noInterrupts() tren Core 1
     attachInterrupt(digitalPinToInterrupt(ECHO_PIN), hcsr04EchoIsr, CHANGE);
+    int64_t lastTriggerUs = 0;
 
     for (;;) {
       bool isFresh = false;
       uint32_t seqBefore = 0;
       bool shouldTrigger = false;
       bool echoActive = false;
+      int64_t nowUs = esp_timer_get_time();
 
       portENTER_CRITICAL(&sensor_detail::echoMux);
       if (sensor_detail::echoActive && (esp_timer_get_time() - sensor_detail::echoStartUs) > 30000LL) {
@@ -395,21 +397,25 @@ private:
       isFresh = sensor_detail::freshPingRequested;
       echoActive = sensor_detail::echoActive;
       seqBefore = sensor_detail::pingSeq;
-      shouldTrigger = !echoActive;
+      shouldTrigger = !echoActive &&
+        (lastTriggerUs == 0 || (nowUs - lastTriggerUs) >= 60000LL);
       portEXIT_CRITICAL(&sensor_detail::echoMux);
 
-      if (isFresh && echoActive) {
-        vTaskDelay(pdMS_TO_TICKS(1));
+      if (!shouldTrigger) {
+        if (isFresh) {
+          vTaskDelay(pdMS_TO_TICKS(1));
+        } else {
+          ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(60));
+        }
         continue;
       }
 
-      if (shouldTrigger) {
-        digitalWrite(TRIG_PIN, LOW);
-        delayMicroseconds(2);
-        digitalWrite(TRIG_PIN, HIGH);
-        delayMicroseconds(10);
-        digitalWrite(TRIG_PIN, LOW);
-      }
+      digitalWrite(TRIG_PIN, LOW);
+      delayMicroseconds(2);
+      digitalWrite(TRIG_PIN, HIGH);
+      delayMicroseconds(10);
+      digitalWrite(TRIG_PIN, LOW);
+      lastTriggerUs = esp_timer_get_time();
 
       if (isFresh) {
         // Cho toi da 26 ms de bat echo cho STEP_SCAN
