@@ -52,6 +52,7 @@ static const char DEBUG_INDEX_HTML[] PROGMEM = R"rawliteral(
   <span>
     <span id="wsBadge" class="badge">WS: --</span>
     <span id="modeBadge" class="badge">MODE: --</span>
+    <span id="accessBadge" class="badge">VIEW ONLY</span>
   </span>
 </h1>
 
@@ -254,7 +255,10 @@ function handleMsg(raw){
   try{
     const d = JSON.parse(raw);
     if(d.type === 'cfg' || d.kp !== undefined){ applyCfgObj(d); }
-    if(d.mode){ document.getElementById('modeBadge').textContent = 'MODE: ' + d.mode; }
+    if(d.mode){
+      document.getElementById('modeBadge').textContent = 'MODE: ' + d.mode;
+      if(d.readOnly !== undefined){ setReadOnly(!!d.readOnly); }
+    }
     if(Array.isArray(d.line)){
       for(let i=0;i<5;i++){
         const v = d.line[i] || 0;
@@ -278,12 +282,19 @@ function handleMsg(raw){
 
 function fetchCfg(){ fetch('/config').then(r=>r.json()).then(applyCfgObj).catch(()=>{}); }
 
+function setReadOnly(readOnly){
+  document.getElementById('accessBadge').textContent = readOnly ? 'VIEW ONLY' : 'DEBUG CONTROL';
+  document.getElementById('accessBadge').style.background = readOnly ? '#92400e' : '#15803d';
+  document.querySelectorAll('button,input').forEach(el=>{ el.disabled = readOnly; });
+}
+
 function connectWs(){
   ws = new WebSocket('ws://' + location.host + '/ws');
   ws.onopen = ()=>{ document.getElementById('wsBadge').textContent='WS: ON'; document.getElementById('wsBadge').style.background='#15803d'; fetchCfg(); };
   ws.onclose = ()=>{ document.getElementById('wsBadge').textContent='WS: OFF'; document.getElementById('wsBadge').style.background='#991b1b'; setTimeout(connectWs, 1200); };
   ws.onmessage = (e)=>handleMsg(e.data);
 }
+setReadOnly(true);
 fetchCfg();
 connectWs();
 </script>
@@ -303,6 +314,19 @@ public:
 
   bool isWiFiActive() const {
     return _wifiActive;
+  }
+
+  void setControlEnabled(bool enabled) {
+    portENTER_CRITICAL(&_cmdMux);
+    _controlEnabled = enabled;
+    if (!enabled) {
+      memset(_cmdQueue, 0, sizeof(_cmdQueue));
+      _queueHead = 0;
+      _queueTail = 0;
+      _queueCount = 0;
+    }
+    portEXIT_CRITICAL(&_cmdMux);
+    if (!enabled) pendingCommand = "";
   }
 
   void startWiFi() {
@@ -342,6 +366,10 @@ public:
       });
 
       _server.on("/cmd", HTTP_GET, [this](AsyncWebServerRequest *request) {
+        if (!isControlEnabled()) {
+          request->send(403, "text/plain", "Remote control is only available in DEBUG mode");
+          return;
+        }
         if (request->hasParam("c")) {
           String c = request->getParam("c")->value();
           if (enqueueCommand(c)) {
@@ -416,6 +444,10 @@ public:
     memcpy(command, trimmed.c_str(), commandLen + 1);
 
     portENTER_CRITICAL(&_cmdMux);
+    if (!_controlEnabled) {
+      portEXIT_CRITICAL(&_cmdMux);
+      return false;
+    }
     if (_queueCount >= CMD_QUEUE_CAP) {
       portEXIT_CRITICAL(&_cmdMux);
       return false;
@@ -425,6 +457,13 @@ public:
     _queueCount++;
     portEXIT_CRITICAL(&_cmdMux);
     return true;
+  }
+
+  bool isControlEnabled() {
+    portENTER_CRITICAL(&_cmdMux);
+    bool enabled = _controlEnabled;
+    portEXIT_CRITICAL(&_cmdMux);
+    return enabled;
   }
 
   bool hasCommand(String &outCmd) {
@@ -485,6 +524,7 @@ private:
   size_t _queueHead = 0;
   size_t _queueTail = 0;
   size_t _queueCount = 0;
+  bool _controlEnabled = false;
 
   char _lastTelemetry[SNAPSHOT_CAP] = "{}";
   char _configSnapshot[SNAPSHOT_CAP] = "{}";

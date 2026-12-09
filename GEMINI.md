@@ -16,7 +16,7 @@
 - **ESP32 Arduino v3.x API:** Use `ledcAttach(pin, freq, res)` and `ledcWrite(pin, duty)` for TB6612 PWM and SG90 servo control. Do NOT use deprecated v2.x `ledcSetup`/`ledcAttachPin`.
 - **Dual-Core Allocation:**
   - **Core 1:** Deterministic real-time loop (QTR-5RC read -> PID compute -> TB6612 PWM output).
-  - **Core 0:** Wi-Fi BLE AP (only turn on in MODE_DEBUG, turn off in MODE_STANDBY, MODE_LINE_FOLLOW ), AsyncWebServer/WebSocket telemetry, HC-SR04 triggers, and SG90 servo updates.
+  - **Core 0:** Wi-Fi AP and read-only AsyncWebServer/WebSocket telemetry in all modes; remote control and parameter changes are enabled only in MODE_DEBUG. Also handles HC-SR04 triggers and SG90 servo updates.
 
 ## 3. Token Optimization & Agent Behavior
 - **Intent Strictness:** Modify only the specific `.h` module or `main.ino` section requested. The prototype logic cannot be modified without user confirmation.

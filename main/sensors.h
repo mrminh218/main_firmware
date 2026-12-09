@@ -56,6 +56,10 @@ public:
   bool lineActiveHigh = true;
   bool reverseSensorOrder = false;
 
+  LineReading getLastLineReading() const {
+    return _lastLineReading;
+  }
+
   void begin() {
     // 1. Cau hinh QTR-5RC (emitter noi thang 3V3/5V tren phan cung)
     const uint8_t qtrPins[5] = {S1_PIN, S2_PIN, S3_PIN, S4_PIN, S5_PIN};
@@ -211,7 +215,8 @@ public:
   // Doc line lien tuc QTR-5RC (0..4000 -> -2.0 .. +2.0)
   LineReading readLine(bool blackLine = true, uint16_t threshold = 200) {
     if (_sensorType == LineSensorType::ANALOG_STUB) {
-      return readLineAnalogStub(blackLine, threshold);
+      _lastLineReading = readLineAnalogStub(blackLine, threshold);
+      return _lastLineReading;
     }
 
     LineReading out{};
@@ -234,7 +239,8 @@ public:
         break;
       }
     }
-    return out;
+    _lastLineReading = out;
+    return _lastLineReading;
   }
 
   // Wrapper giu tuong thich ten ham cu
@@ -359,6 +365,7 @@ private:
   QTRSensors _qtr;
   LineSensorType _sensorType = LineSensorType::QTR_RC;
   bool _hasValidCalibration = false;
+  LineReading _lastLineReading{};
 
   TaskHandle_t _ultrasonicTaskHandle = nullptr;
   float _distHist[3] = {0.0f, 0.0f, 0.0f};

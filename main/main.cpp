@@ -38,6 +38,7 @@ String serialRxBuf;
 
 static constexpr const char *NVS_CFG_NAMESPACE = "bot_cfg";
 static constexpr uint32_t NVS_CFG_MAGIC = 0x424F5433UL; // "BOT3"
+static constexpr unsigned long TELEMETRY_INTERVAL_MS = 100UL;
 
 const char *modeToStr(SystemMode mode) {
   switch (mode) {
@@ -187,6 +188,22 @@ void publishConfigSnapshot() {
   }
 }
 
+void publishSensorTelemetry() {
+  LineReading lr = currentMode == MODE_LINE_FOLLOW
+    ? sensors.getLastLineReading()
+    : sensors.readLine(botCfg.lineBlack, botCfg.lineThreshold);
+  float dist = sensors.readFilteredDistanceCm();
+  const char *modeName = modeToStr(currentMode);
+  String json = "{\"mode\":\"" + String(modeName) +
+                "\",\"readOnly\":" + String(currentMode != MODE_DEBUG ? "true" : "false") +
+                ",\"line\":[" + String(lr.s[0]) + "," + String(lr.s[1]) + "," +
+                String(lr.s[2]) + "," + String(lr.s[3]) + "," +
+                String(lr.s[4]) + "],\"pos\":" + String(lr.position, 2) +
+                ",\"hasLine\":" + String(lr.hasLine ? "true" : "false") +
+                ",\"dist\":" + String(dist, 1) + "}";
+  debugComm.sendTelemetry(json);
+}
+
 void recordSpinSample(int16_t speed, unsigned long durMs) {
   if (durMs < 200UL) return;
   float msPerDeg = constrain((float)durMs / 360.0f, 0.5f, 30.0f);
@@ -242,18 +259,10 @@ void switchMode(SystemMode nextMode) {
   obstacleConfirmHits = 0;
   spinCalActive = false;
 
-  // Quan ly Wi-Fi nghiem ngat: chi bat khi o MODE_DEBUG (hoac giu neu CAL tu DEBUG)
-  if (nextMode == MODE_DEBUG) {
-    debugComm.startWiFi();
-  } else if (nextMode == MODE_CALIBRATION) {
-    if (preCalibrationMode != MODE_DEBUG) {
-      debugComm.stopWiFi();
-    }
-  } else {
-    debugComm.stopWiFi();
-  }
+  debugComm.startWiFi();
 
   currentMode = nextMode;
+  debugComm.setControlEnabled(currentMode == MODE_DEBUG);
   ui.showModeColor(currentMode);
 
   if (currentMode == MODE_LINE_FOLLOW) {
@@ -268,7 +277,9 @@ void switchMode(SystemMode nextMode) {
   const char *modeName = modeToStr(currentMode);
   Serial.printf("[MODE] Chuyen sang: %s\n", modeName);
   if (debugComm.isWiFiActive()) {
-    debugComm.sendTelemetry(String("{\"event\":\"mode\",\"mode\":\"") + modeName + "\"}");
+    debugComm.sendTelemetry(String("{\"event\":\"mode\",\"mode\":\"") + modeName +
+                            "\",\"readOnly\":" +
+                            (currentMode != MODE_DEBUG ? "true}" : "false}"));
   }
 }
 
@@ -578,19 +589,20 @@ void loop() {
     }
   } else if (currentMode == MODE_DEBUG) {
     unsigned long now = millis();
-    if (now - lastTelemetryMs >= 50UL) { // ~20 Hz WebSocket telemetry
+    if (now - lastTelemetryMs >= TELEMETRY_INTERVAL_MS) {
       lastTelemetryMs = now;
-      LineReading lr = sensors.readLine(botCfg.lineBlack, botCfg.lineThreshold);
-      float dist = sensors.readFilteredDistanceCm();
-      String json = "{\"mode\":\"DEBUG\",\"line\":[" +
-                    String(lr.s[0]) + "," + String(lr.s[1]) + "," +
-                    String(lr.s[2]) + "," + String(lr.s[3]) + "," +
-                    String(lr.s[4]) + "],\"pos\":" + String(lr.position, 2) +
-                    ",\"hasLine\":" + String(lr.hasLine ? "true" : "false") +
-                    ",\"dist\":" + String(dist, 1) + "}";
-      debugComm.sendTelemetry(json);
+      publishSensorTelemetry();
     }
   } else if (currentMode == MODE_CALIBRATION) {
     runCalibrationStep();
+  }
+
+  if (currentMode == MODE_STANDBY || currentMode == MODE_LINE_FOLLOW ||
+      currentMode == MODE_CALIBRATION) {
+    unsigned long now = millis();
+    if (now - lastTelemetryMs >= TELEMETRY_INTERVAL_MS) {
+      lastTelemetryMs = now;
+      publishSensorTelemetry();
+    }
   }
 }

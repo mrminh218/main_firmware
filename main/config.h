@@ -115,7 +115,7 @@ struct BotConfig {
 
   // ---- Dao chieu dong co & thu tu cam bien (tranh thao day han) ----
   bool invertMotorA = false;    // Dao chieu motor trai (kenh A)
-  bool invertMotorB = false;    // Dao chieu motor phai (kenh B)
-  bool swapMotors = false;      // Hoan doi kenh Trai <-> Phai (A <-> B)
-  bool reverseSensors = false;  // Dao thu tu mat line s[0..4] <-> s[4..0]
+  bool invertMotorB = true;    // Dao chieu motor phai (kenh B)
+  bool swapMotors = true;      // Hoan doi kenh Trai <-> Phai (A <-> B)
+  bool reverseSensors = true;  // Dao thu tu mat line s[0..4] <-> s[4..0]
 };

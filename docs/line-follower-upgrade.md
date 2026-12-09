@@ -32,12 +32,9 @@ description: Implementation patterns for migrating digital 5-channel sensors to 
   - **Line-Loss Latch:** Retain `lastValidError` sign when `hasLine == false` and pivot at `turnSpeed` until any sensor reacquires the line.
   - **Slew-Rate Limiter:** Bound per-step PWM delta (`maxDeltaPwm`) in `MotionModule::setTankSpeed()` to prevent wheel slip on sudden QTR position jumps.
 
-## 4. On-Demand Wi-Fi SoftAP & Zero-Reflash Web UI
-- **Strict Radio Gating (`comm_debug.h`):**
-  - Keep Wi-Fi completely disabled during boot (`MODE_STANDBY`) and active racing (`MODE_LINE_FOLLOW`).
-  - Call `debugComm.startWiFi()` exclusively when entering `MODE_DEBUG` (long-press `BTN_MODE_PIN`), and `debugComm.stopWiFi()` immediately when exiting `MODE_DEBUG`.
-- **Clean Radio Shutdown Sequence:**
-  - When leaving `MODE_DEBUG`, stop the HTTP/WebSocket server, then call `WiFi.softAPdisconnect(true)`, `WiFi.disconnect(true)`, and `WiFi.mode(WIFI_OFF)` to power down the 2.4 GHz RF transceiver and free Core 0 CPU/heap resources.
+## 4. Wi-Fi SoftAP & Zero-Reflash Web UI
+- Keep the SoftAP available in all modes for sensor telemetry. The dashboard is read-only outside `MODE_DEBUG`; remote commands and parameter changes are rejected unless the robot is in `MODE_DEBUG`.
+- The main loop supplies sensor telemetry at a reduced rate outside `MODE_DEBUG`, using the latest line reading from the control loop while line-following to avoid an extra QTR read in the real-time path.
 - **Embedded Single-Page Web UI (`PROGMEM`):**
   - Serve a self-contained, gzipped HTML/JS dashboard from `PROGMEM` at `http://192.168.4.1` (no LittleFS/SPIFFS upload needed) featuring:
     1. **Live Telemetry Bars (15–20 Hz):** Real-time bar visualizer for calibrated `s[0..4]` (`0..1000`), normalized line `position` (`-2.0..+2.0`), and ultrasonic `dist`.
